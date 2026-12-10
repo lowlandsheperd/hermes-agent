@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # Immutable upstream v1.0.0 commit. The build is deliberately a commit build:
+  # stable-tag builds require a release-claim tag/object from the upstream pipeline.
+  HERMES_V1_COMMIT: 2e0157dd930767521e3f9ed1a7f61a7b59a0576d
+
 jobs:
   build-light-windows:
     name: Build remote-only Light client (Windows x64)
@@ -17,15 +22,15 @@ jobs:
 
     steps:
       - name: Checkout upstream Hermes v1.0.0
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: NousResearch/hermes-agent
-          ref: v1.0.0
+          ref: ${{ env.HERMES_V1_COMMIT }}
           path: hermes-source
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
@@ -33,7 +38,36 @@ jobs:
         working-directory: hermes-source
         shell: pwsh
         run: |
-          python scripts/bundles/desktop.py --tag=v1.0.0 --variant light
+          $commit = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not read the checked-out Hermes commit."
+          }
+          if ($commit -ne $env:HERMES_V1_COMMIT) {
+            throw "Checkout mismatch: expected $env:HERMES_V1_COMMIT, got $commit."
+          }
+
+          # --commit bypasses stable release-claim admission while preserving
+          # the exact v1.0.0 source revision and version from its pyproject.toml.
+          python scripts/bundles/desktop.py "--commit=$commit" --variant=light
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Verify Windows package output
+        if: success()
+        shell: pwsh
+        run: |
+          $release = "hermes-source/apps/desktop/release"
+          if (-not (Test-Path $release)) {
+            throw "Build completed without creating the release directory."
+          }
+
+          $packages = @(Get-ChildItem -Path $release -Filter *.msix -File -Recurse)
+          if ($packages.Count -eq 0) {
+            throw "No Windows MSIX package was produced."
+          }
+
+          $packages | Select-Object FullName, Length | Format-Table -AutoSize
 
       - name: List build outputs
         if: always()
@@ -49,7 +83,7 @@ jobs:
           }
 
       - name: Upload Light Windows package
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: hermes-1.0.0-light-windows-x64
           path: hermes-source/apps/desktop/release/**
