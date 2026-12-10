@@ -10,9 +10,9 @@ permissions:
   contents: read
 
 env:
-  # Immutable upstream v1.0.0 commit. The build is deliberately a commit build:
-  # stable-tag builds require a release-claim tag/object from the upstream pipeline.
+  # Immutable upstream v1.0.0 source revision.
   HERMES_V1_COMMIT: 2e0157dd930767521e3f9ed1a7f61a7b59a0576d
+  HERMES_UPSTREAM_VERSION: 1.0.0
 
 jobs:
   build-light-windows:
@@ -46,46 +46,151 @@ jobs:
             throw "Checkout mismatch: expected $env:HERMES_V1_COMMIT, got $commit."
           }
 
-          # --commit bypasses stable release-claim admission while preserving
-          # the exact v1.0.0 source revision and version from its pyproject.toml.
-          python scripts/bundles/desktop.py "--commit=$commit" --variant=light
+          # The upstream pyproject.toml is deliberately 0.0.0 at release tags.
+          # Use Hermes' canonical commit-tag shape so the package gets the
+          # 1.0.0 app version while remaining a non-updating commit build.
+          $stamp = [DateTime]::UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'", [Globalization.CultureInfo]::InvariantCulture)
+          $tag = "commit.$stamp-v$env:HERMES_UPSTREAM_VERSION"
+          git tag $tag $commit
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not create the local Hermes commit-build tag $tag."
+          }
+
+          Write-Host "Building Hermes Light $env:HERMES_UPSTREAM_VERSION from $commit using $tag"
+          python scripts/bundles/desktop.py "--tag=$tag" --variant=light
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }
 
-      - name: Verify Windows package output
-        if: success()
+      - name: Sign MSIX with a one-off local certificate
         shell: pwsh
         run: |
           $release = "hermes-source/apps/desktop/release"
-          if (-not (Test-Path $release)) {
-            throw "Build completed without creating the release directory."
+          $packages = @(Get-ChildItem -Path $release -Filter *.msix -File)
+          if ($packages.Count -ne 1) {
+            throw "Expected exactly one Light MSIX package, found $($packages.Count)."
+          }
+          $package = $packages[0]
+
+          # Personal-use sideload certificate, NOT an official Nous Research signature.
+          # The subject must match the Publisher embedded in the upstream MSIX manifest.
+          $publisher = "CN=Nous Research Inc., O=Nous Research Inc., L=Austin, S=Texas, C=US"
+          $cert = New-SelfSignedCertificate -Subject $publisher -Type CodeSigningCert -CertStoreLocation "Cert:\CurrentUser\My" -KeyExportPolicy Exportable -NotAfter (Get-Date).AddYears(3)
+
+          $pfxPath = Join-Path $env:RUNNER_TEMP "hermes-light-local-signing.pfx"
+          $cerPath = Join-Path $release "Hermes-Light-Local-Signing.cer"
+          $password = [Guid]::NewGuid().ToString("N")
+          $securePassword = ConvertTo-SecureString -String $password -AsPlainText -Force
+
+          Export-PfxCertificate -Cert $cert -FilePath $pfxPath -Password $securePassword -Force | Out-Null
+          Export-Certificate -Cert $cert -FilePath $cerPath -Force | Out-Null
+
+          $programFilesX86 = [Environment]::GetFolderPath("ProgramFilesX86")
+          $sdkBin = Join-Path $programFilesX86 "Windows Kits\10\bin"
+          $signtool = Get-ChildItem -Path $sdkBin -Filter signtool.exe -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -like "*\x64\signtool.exe" } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+
+          if (-not $signtool) {
+            throw "Windows SDK signtool.exe was not found under $sdkBin."
           }
 
-          $packages = @(Get-ChildItem -Path $release -Filter *.msix -File -Recurse)
-          if ($packages.Count -eq 0) {
+          & $signtool.FullName sign /fd SHA256 /f $pfxPath /p $password $package.FullName
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          # Trust the ephemeral certificate on this runner only, then verify the package.
+          Import-Certificate -FilePath $cerPath -CertStoreLocation "Cert:\CurrentUser\Root" | Out-Null
+          Import-Certificate -FilePath $cerPath -CertStoreLocation "Cert:\CurrentUser\TrustedPeople" | Out-Null
+
+          & $signtool.FullName verify /pa /v $package.FullName
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          @"
+          Hermes Light $env:HERMES_UPSTREAM_VERSION — remote-only Windows client
+
+          This is a personal-use build from the upstream Hermes v1.0.0 source.
+          It contains the Electron desktop client only: no local Hermes Agent,
+          no Python runtime, and no local Agent dependency environment.
+
+          The MSIX is signed with a one-off self-signed certificate generated
+          for this build. This is not an official Nous Research code signature.
+
+          In PowerShell, from this folder, trust the included certificate for
+          the current Windows user:
+
+            Import-Certificate -FilePath .\Hermes-Light-Local-Signing.cer -CertStoreLocation Cert:\CurrentUser\Root
+            Import-Certificate -FilePath .\Hermes-Light-Local-Signing.cer -CertStoreLocation Cert:\CurrentUser\TrustedPeople
+
+          Then install the MSIX:
+
+            Add-AppxPackage -Path (Get-ChildItem .\*.msix | Select-Object -First 1).FullName
+
+          Requires Windows 11 22H2 or later. On first launch, connect to an
+          existing Hermes Gateway. Agent execution and files remain remote.
+          "@ | Set-Content -Path (Join-Path $release "INSTALL.txt") -Encoding UTF8
+
+      - name: Verify remote-only package contents and signature
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+          $release = "hermes-source/apps/desktop/release"
+          $package = Get-ChildItem -Path $release -Filter *.msix -File | Select-Object -First 1
+          if (-not $package) {
             throw "No Windows MSIX package was produced."
           }
 
-          $packages | Select-Object FullName, Length | Format-Table -AutoSize
+          $archive = [System.IO.Compression.ZipFile]::OpenRead($package.FullName)
+          try {
+            $entries = @($archive.Entries | ForEach-Object { $_.FullName })
+            if ($entries -notcontains "AppxSignature.p7x") {
+              throw "MSIX package has no AppxSignature.p7x signature."
+            }
 
-      - name: List build outputs
-        if: always()
-        shell: pwsh
-        run: |
-          $release = "hermes-source/apps/desktop/release"
-          if (Test-Path $release) {
-            Get-ChildItem -Path $release -Recurse |
-              Select-Object FullName, Length |
-              Format-Table -AutoSize
-          } else {
-            Write-Host "No release directory was produced."
+            $forbidden = @($entries | Where-Object {
+              $_.Contains("/agent-payload/") -or
+              $_.EndsWith("/python.exe") -or
+              $_.EndsWith("/python3.exe")
+            })
+            if ($forbidden.Count -gt 0) {
+              throw "Light package unexpectedly contains local Agent/Python files: $($forbidden -join ', ')"
+            }
+
+            $manifestEntry = $archive.GetEntry("AppxManifest.xml")
+            if (-not $manifestEntry) {
+              throw "MSIX package is missing AppxManifest.xml."
+            }
+            $reader = [System.IO.StreamReader]::new($manifestEntry.Open())
+            try {
+              $manifest = [xml]$reader.ReadToEnd()
+            } finally {
+              $reader.Dispose()
+            }
+
+            $identity = $manifest.SelectSingleNode("/*[local-name()='Package']/*[local-name()='Identity']")
+            if (-not $identity -or $identity.GetAttribute("Version") -eq "0.0.0.0") {
+              throw "MSIX manifest does not contain a real release/commit package version."
+            }
+
+            Write-Host "Verified package: $($package.Name)"
+            Write-Host "MSIX identity version: $($identity.GetAttribute('Version'))"
+            Write-Host "Remote-only payload check passed; AppxSignature.p7x is present."
+          } finally {
+            $archive.Dispose()
           }
 
-      - name: Upload Light Windows package
+      - name: Upload installable Light Windows package
         uses: actions/upload-artifact@v6
         with:
           name: hermes-1.0.0-light-windows-x64
-          path: hermes-source/apps/desktop/release/**
+          path: |
+            hermes-source/apps/desktop/release/*.msix
+            hermes-source/apps/desktop/release/*.cer
+            hermes-source/apps/desktop/release/INSTALL.txt
           if-no-files-found: error
           retention-days: 14
