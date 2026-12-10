@@ -1,0 +1,57 @@
+name: Build Hermes 1.0 Light Windows Client
+
+on:
+  push:
+    paths:
+      - ".github/workflows/build-hermes-light-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-light-windows:
+    name: Build remote-only Light client (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout upstream Hermes v1.0.0
+        uses: actions/checkout@v4
+        with:
+          repository: NousResearch/hermes-agent
+          ref: v1.0.0
+          path: hermes-source
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build Light Windows package
+        working-directory: hermes-source
+        shell: pwsh
+        run: |
+          python scripts/bundles/desktop.py --tag=v1.0.0 --variant light
+
+      - name: List build outputs
+        if: always()
+        shell: pwsh
+        run: |
+          $release = "hermes-source/apps/desktop/release"
+          if (Test-Path $release) {
+            Get-ChildItem -Path $release -Recurse |
+              Select-Object FullName, Length |
+              Format-Table -AutoSize
+          } else {
+            Write-Host "No release directory was produced."
+          }
+
+      - name: Upload Light Windows package
+        uses: actions/upload-artifact@v4
+        with:
+          name: hermes-1.0.0-light-windows-x64
+          path: hermes-source/apps/desktop/release/**
+          if-no-files-found: error
+          retention-days: 14
