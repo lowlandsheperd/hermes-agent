@@ -1,4 +1,5 @@
 name: Build Hermes 1.0 Light Windows Client
+# Re-triggered after a GitHub Actions startup_failure with no jobs created.
 
 on:
   push:
