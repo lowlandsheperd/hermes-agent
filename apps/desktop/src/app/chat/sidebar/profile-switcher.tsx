@@ -23,13 +23,12 @@ import { useStore } from '@nanostores/react'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 
-import type { ProfileScope } from '@/api/client'
-import { CodeEditor } from '@/components/chat/code-editor'
+import { $apiRequestScope, type ProfileScope, resolveOwnerNow } from '@/api/client'
+import { ProfileDocumentDialog } from '@/components/chat/profile-document-dialog'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { ColorSwatches } from '@/components/ui/color-swatches'
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '@/components/ui/context-menu'
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -70,6 +69,7 @@ import {
   $hasMultipleConnections,
   selectConnection
 } from '@/store/connections'
+import { confirm } from '@/store/confirm'
 import { $fleetRoster, refreshFleetRoster } from '@/store/fleet-roster'
 import { useMachineRowFactsOf } from '@/store/machine-status'
 import { notify, notifyError } from '@/store/notifications'
@@ -769,97 +769,112 @@ export function ProfileRail() {
 // Right-click → Edit SOUL.md for a sidebar profile — the same in-app markdown
 // editor as the memory-graph node edit, so a profile's persona is editable
 // without opening the Manage overlay.
-function EditSoulDialog({
-  gatewayLabel,
-  onClose,
-  profileName,
-  scope
-}: {
+interface EditSoulDialogProps {
   gatewayLabel?: string
   onClose: () => void
   profileName: null | string
   scope?: ProfileScope
-}) {
+}
+
+function EditSoulDialog({ profileName, ...props }: EditSoulDialogProps) {
+  return profileName ? <SoulDocumentDialog key={profileName} profileName={profileName} {...props} /> : null
+}
+
+function SoulDocumentDialog({
+  gatewayLabel,
+  onClose,
+  profileName,
+  scope
+}: Omit<EditSoulDialogProps, 'profileName'> & { profileName: string }) {
   const { t } = useI18n()
   const p = t.profiles
+  const [ambient] = useState(resolveOwnerNow)
+  const [ownerScope] = useState(() => scope ?? ambient)
+  const currentScope = useStore($apiRequestScope)
+  const moved = ambient.connectionId !== currentScope.connectionId || ambient.profile !== currentScope.profile
+  const [initialValue, setInitialValue] = useState<null | string>(null)
   const [content, setContent] = useState('')
   const [missing, setMissing] = useState(false)
-  const [loading, setLoading] = useState(false)
+  const [loadFailed, setLoadFailed] = useState(false)
   const [saving, setSaving] = useState(false)
+  const action = useRef<'close' | 'save' | null>(null)
 
   useEffect(() => {
-    if (!profileName) {
-      return
-    }
-
     let cancelled = false
-    setLoading(true)
-    setContent('')
-    setMissing(false)
 
-    getProfileSoul(profileName, scope)
+    void getProfileSoul(profileName, ownerScope)
       .then(soul => {
         if (!cancelled) {
+          setInitialValue(soul.content)
           setContent(soul.content)
           setMissing(soul.exists === false)
         }
       })
-      .catch(err => !cancelled && notifyError(err, p.failedLoadSoul))
-      .finally(() => !cancelled && setLoading(false))
+      .catch(() => {
+        if (!cancelled) setLoadFailed(true)
+      })
 
     return () => void (cancelled = true)
-  }, [p, profileName, scope])
+  }, [ownerScope, profileName])
 
-  const save = async () => {
-    if (!profileName) {
+  const dirty = initialValue !== null && content !== initialValue
+
+  async function save() {
+    const current = resolveOwnerNow()
+    if (
+      action.current ||
+      initialValue === null ||
+      (!dirty && !missing) ||
+      current.connectionId !== ambient.connectionId ||
+      current.profile !== ambient.profile
+    )
       return
-    }
-
+    action.current = 'save'
     setSaving(true)
 
     try {
-      await updateProfileSoul(profileName, content, scope)
+      await updateProfileSoul(profileName, content, ownerScope)
       notify({ kind: 'success', title: p.soulSaved, message: profileName })
       onClose()
     } catch (err) {
       notifyError(err, p.failedSaveSoul)
     } finally {
+      action.current = null
       setSaving(false)
     }
   }
 
+  async function cancel() {
+    if (action.current) return
+    action.current = 'close'
+    try {
+      if (!dirty || (await confirm({ destructive: true, title: t.settings.memoryLayers.editorDiscard }))) onClose()
+    } finally {
+      action.current = null
+    }
+  }
+
   return (
-    <Dialog onOpenChange={open => !open && !saving && onClose()} open={profileName !== null}>
-      <DialogContent className="max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>
-            {gatewayLabel && profileName ? p.fleet.onGateway(profileName, gatewayLabel) : profileName} · SOUL.md
-          </DialogTitle>
-        </DialogHeader>
-        {missing && <p className="text-xs text-muted-foreground">{p.soulMissing}</p>}
-        <div className="h-80">
-          {!loading && profileName && (
-            <CodeEditor
-              filePath="SOUL.md"
-              framed
-              initialValue={content}
-              key={profileName}
-              onCancel={() => !saving && onClose()}
-              onChange={setContent}
-              onSave={() => void save()}
-            />
+    <ProfileDocumentDialog
+      beforeEditor={
+        <>
+          {moved && <p role="alert">{t.preview.saveScopeChanged}</p>}
+          {missing && <p className="text-xs text-muted-foreground">{p.soulMissing}</p>}
+          {initialValue === null && (
+            <p role={loadFailed ? 'alert' : 'status'}>{loadFailed ? p.failedLoadSoul : t.common.loading}</p>
           )}
-        </div>
-        <DialogFooter>
-          <Button disabled={saving} onClick={onClose} type="button" variant="ghost">
-            {t.common.cancel}
-          </Button>
-          <Button disabled={saving || loading} onClick={() => void save()}>
-            {saving ? p.saving : p.saveSoul}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </>
+      }
+      canSave={!moved && initialValue !== null && (dirty || missing)}
+      filename="SOUL.md"
+      initialValue={initialValue}
+      onChange={setContent}
+      onClose={() => void cancel()}
+      onSave={() => void save()}
+      profileLabel={gatewayLabel ? p.fleet.onGateway(profileName, gatewayLabel) : profileName}
+      readOnly={moved}
+      saving={saving}
+    />
   )
 }
 
@@ -1699,9 +1714,7 @@ function ProfileSquare({
               </ContextMenuTrigger>
             </PopoverAnchor>
             <TooltipContent>
-              {[runsWhere ? `${label} · ${runsWhere}` : label, statusText, failedText]
-                .filter(Boolean)
-                .join(' · ')}
+              {[runsWhere ? `${label} · ${runsWhere}` : label, statusText, failedText].filter(Boolean).join(' · ')}
             </TooltipContent>
           </Tooltip>
         </TooltipProvider>

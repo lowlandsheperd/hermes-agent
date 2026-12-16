@@ -1,7 +1,8 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { $apiRequestScope } from '@/api/client'
+import { ProfileDocumentDialog } from '@/components/chat/profile-document-dialog'
 import { Button } from '@/components/ui/button'
 import {
   getMemoryDocument,
@@ -23,6 +24,7 @@ export function MemoryDocumentEditor({ onClose, target }: { onClose: (saved: boo
   const [base, setBase] = useState<MemoryDocument | null>(null)
   const [latest, setLatest] = useState<MemoryDocument | null>(null)
   const [draft, setDraft] = useState('')
+  const action = useRef<'close' | 'save' | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const label = target === 'memory' ? 'MEMORY.md' : 'USER.md'
@@ -54,8 +56,19 @@ export function MemoryDocumentEditor({ onClose, target }: { onClose: (saved: boo
   const rest = content.replace(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu, '')
   const tokens = chars - Array.from(rest).length + Math.ceil(new TextEncoder().encode(rest).length / 4)
 
+  const canSave = !moved && !latest && dirty && !!base?.enabled && chars > 0 && chars <= base.limit
+
   async function save() {
-    if (!base || busy || moved || latest) return
+    const currentOwner = resolveOwnerNow()
+    if (
+      !base ||
+      !canSave ||
+      action.current ||
+      currentOwner.connectionId !== owner.connectionId ||
+      currentOwner.profile !== owner.profile
+    )
+      return
+    action.current = 'save'
     setBusy(true)
     setError('')
     try {
@@ -72,50 +85,39 @@ export function MemoryDocumentEditor({ onClose, target }: { onClose: (saved: boo
         setError(t.preview.saveFailed(String(err)))
       }
     } finally {
+      action.current = null
       setBusy(false)
     }
   }
 
   async function cancel() {
-    if (!dirty || (await confirm({ destructive: true, title: m.editorDiscard }))) onClose(false)
+    if (action.current) return
+    action.current = 'close'
+    try {
+      if (!dirty || (await confirm({ destructive: true, title: m.editorDiscard }))) onClose(false)
+    } finally {
+      action.current = null
+    }
   }
 
   return (
-    <div className="flex flex-col gap-2 py-2 text-sm">
-      {moved ? (
-        <p role="alert">{t.preview.saveScopeChanged}</p>
-      ) : (
+    <ProfileDocumentDialog
+      afterEditor={
         <>
-          <span>
-            {label} · {owner.profile} {base && ` · ${chars} / ${base.limit} ${m.editorChars} · ≈ ${tokens} tokens`}
-          </span>
-          {base ? (
-            <>
-              <textarea
-                aria-label={label}
-                className="min-h-44 w-full resize-y rounded-lg border border-(--ui-border) bg-transparent p-3 font-mono text-sm"
-                onChange={e => setDraft(e.target.value)}
-                readOnly={busy || !base.enabled}
-                spellCheck={false}
-                value={draft}
-              />
-              <p className="text-xs text-(--ui-text-tertiary)">{base.enabled ? m.editorHint : m.off}</p>
-            </>
-          ) : (
-            !error && <p>{t.common.loading}</p>
-          )}
+          {base && <p className="text-xs text-(--ui-text-tertiary)">{base.enabled ? m.editorHint : m.off}</p>}
           {error && (
             <p className="text-destructive" role="alert">
               {error}
             </p>
           )}
           {latest && (
-            <>
+            <div className="flex flex-col items-start gap-2">
               <p role="alert">
                 {t.preview.diskChangedTitle}. {m.editorConflict}
               </p>
-              <pre className="max-h-44 overflow-auto whitespace-pre-wrap">{latest.content}</pre>
+              <pre className="max-h-44 w-full overflow-auto whitespace-pre-wrap break-words">{latest.content}</pre>
               <Button
+                disabled={moved}
                 onClick={() => {
                   setBase(latest)
                   setLatest(null)
@@ -125,23 +127,31 @@ export function MemoryDocumentEditor({ onClose, target }: { onClose: (saved: boo
               >
                 {m.editorReviewed}
               </Button>
-            </>
+            </div>
           )}
         </>
-      )}
-      <div className="flex justify-end gap-2">
-        <Button disabled={busy} onClick={() => void cancel()} size="xs" variant="text">
-          {t.common.cancel}
-        </Button>
-        <Button
-          disabled={moved || busy || !!latest || !dirty || !base?.enabled || !chars || chars > base.limit}
-          onClick={() => void save()}
-          size="xs"
-          variant="textStrong"
-        >
-          {busy ? t.common.saving : t.common.save}
-        </Button>
-      </div>
-    </div>
+      }
+      beforeEditor={
+        <>
+          {moved && <p role="alert">{t.preview.saveScopeChanged}</p>}
+          {base ? (
+            <p className={chars > base.limit ? 'text-xs text-destructive' : 'text-xs text-muted-foreground'}>
+              {chars} / {base.limit} {m.editorChars} · ≈ {tokens} tokens
+            </p>
+          ) : (
+            !error && <p role="status">{t.common.loading}</p>
+          )}
+        </>
+      }
+      canSave={canSave}
+      filename={label}
+      initialValue={base?.content ?? null}
+      onChange={setDraft}
+      onClose={() => void cancel()}
+      onSave={() => void save()}
+      profileLabel={owner.profile ?? undefined}
+      readOnly={moved || !base?.enabled}
+      saving={busy}
+    />
   )
 }

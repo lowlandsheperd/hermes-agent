@@ -30,6 +30,8 @@ import type { ActiveProfileInfo, ProfileInfo } from "@/lib/api";
 import type { UnfinishedProfileDelete } from "@/lib/api-profiles";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import { DeleteConfirmDialog } from "@/components/DeleteConfirmDialog";
+import { ProfileDocumentDialog } from "@/components/ProfileDocumentDialog";
+import { en } from "@/i18n/en";
 import { useToast } from "@nous-research/ui/hooks/use-toast";
 import { useConfirmDelete } from "@nous-research/ui/hooks/use-confirm-delete";
 import { useModalBehavior } from "@/hooks/useModalBehavior";
@@ -359,6 +361,9 @@ export default function ProfilesPage() {
   // Inline SOUL editor state
   const [editingSoulFor, setEditingSoulFor] = useState<string | null>(null);
   const [soulText, setSoulText] = useState("");
+  const [soulOriginal, setSoulOriginal] = useState<string | null>(null);
+  const [soulLoadError, setSoulLoadError] = useState<string | null>(null);
+  const writingSoul = useRef(false);
   const [soulSaving, setSoulSaving] = useState(false);
   // Tracks the latest SOUL request so out-of-order responses don't overwrite
   // newer state when the user switches profiles or closes the editor.
@@ -552,14 +557,18 @@ export default function ProfilesPage() {
       setEditingModelFor(null);
       setEditingSoulFor(name);
       setSoulText("");
+      setSoulOriginal(null);
+      setSoulLoadError(null);
       activeSoulRequest.current = name;
       try {
         const soul = await api.getProfileSoul(name);
         if (activeSoulRequest.current === name) {
           setSoulText(soul.content);
+          setSoulOriginal(soul.content);
         }
       } catch (e) {
         if (activeSoulRequest.current === name) {
+          setSoulLoadError(errorMessage(e));
           showToast(`${t.status.error}: ${errorMessage(e)}`, "error");
         }
       }
@@ -568,6 +577,8 @@ export default function ProfilesPage() {
   );
 
   const handleSaveSoul = async (name: string) => {
+    if (writingSoul.current || soulOriginal === null || activeSoulRequest.current !== name) return;
+    writingSoul.current = true;
     setSoulSaving(true);
     try {
       await api.updateProfileSoul(name, soulText);
@@ -577,6 +588,7 @@ export default function ProfilesPage() {
     } catch (e) {
       showToast(`${t.status.error}: ${errorMessage(e)}`, "error");
     } finally {
+      writingSoul.current = false;
       setSoulSaving(false);
     }
   };
@@ -715,7 +727,7 @@ export default function ProfilesPage() {
         ? "soul"
         : null;
   const editorModalRef = useModalBehavior({
-    open: editorName != null,
+    open: editorName != null && editorKind !== "soul",
     onClose: closeEditor,
   });
 
@@ -1225,8 +1237,29 @@ export default function ProfilesPage() {
         </div>
       </div>
 
-      {/* Editor dialog — model / description / SOUL for the selected profile */}
-      {editorName && (
+      {editorName && editorKind === "soul" && (
+        <ProfileDocumentDialog
+          filename="SOUL.md"
+          profile={editorName}
+          value={soulOriginal === null ? null : soulText}
+          dirty={soulOriginal !== null && soulText !== soulOriginal}
+          canSave={soulOriginal !== null}
+          saving={soulSaving}
+          onChange={setSoulText}
+          onSave={() => void handleSaveSoul(editorName)}
+          onClose={() => {
+            if (writingSoul.current) return;
+            const discard = (t.systemMemory.editor ?? en.systemMemory.editor!).discard;
+            if (soulOriginal === null || soulText === soulOriginal || window.confirm(discard)) closeEditor();
+          }}
+          beforeEditor={soulOriginal === null && (soulLoadError ?
+            <p role="alert" className="text-destructive">{soulLoadError}</p> :
+            <p role="status">{t.common.loading}</p>)}
+        />
+      )}
+
+      {/* Model and description keep their existing editor. */}
+      {editorName && editorKind !== "soul" && (
         <div
           ref={editorModalRef}
           className="fixed inset-0 z-[100] flex items-center justify-center bg-background/85 p-4"
@@ -1258,19 +1291,12 @@ export default function ProfilesPage() {
               >
                 {editorKind === "model"
                   ? L.editModel
-                  : editorKind === "desc"
-                    ? L.description
-                    : t.profiles.soulSection}
+                  : L.description}
                 <span className="text-muted-foreground"> · {editorName}</span>
               </h2>
             </header>
 
-            <div
-              className={cn(
-                "p-5 grid gap-4",
-                editorKind === "soul" && "min-h-0 overflow-y-auto",
-              )}
-            >
+            <div className="p-5 grid gap-4">
               {editorKind === "model" &&
                 (modelChoices !== null && modelChoices.length === 0 ? (
                   <p className="text-xs text-muted-foreground">{L.modelNone}</p>
@@ -1357,35 +1383,6 @@ export default function ProfilesPage() {
                 </>
               )}
 
-              {editorKind === "soul" && (
-                <>
-                  <Label
-                    htmlFor="profile-soul-editor"
-                    className="font-mondwest text-display text-xs tracking-wider text-muted-foreground"
-                  >
-                    {t.profiles.soulSection}
-                  </Label>
-
-                  <textarea
-                    id="profile-soul-editor"
-                    className="flex min-h-[280px] w-full border border-input bg-transparent px-3 py-2 text-sm font-mono shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                    placeholder={t.profiles.soulPlaceholder}
-                    value={soulText}
-                    onChange={(e) => setSoulText(e.target.value)}
-                  />
-
-                  <div className="flex justify-end">
-                    <Button
-                      size="sm"
-                      className="uppercase"
-                      onClick={() => handleSaveSoul(editorName)}
-                      disabled={soulSaving}
-                    >
-                      {soulSaving ? t.common.saving : t.common.save}
-                    </Button>
-                  </div>
-                </>
-              )}
             </div>
           </div>
         </div>

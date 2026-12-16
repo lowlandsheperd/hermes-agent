@@ -1,12 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { Button } from "@nous-research/ui/ui/components/button";
 import { useI18n } from "@/i18n";
 import { en } from "@/i18n/en";
 import { api, getManagementProfile, type MemoryDocument, type MemoryTarget } from "@/lib/api";
 import { ApiError } from "@/lib/api-error";
+import { ProfileDocumentDialog } from "./ProfileDocumentDialog";
 
-const filenames = { memory: "MEMORY.md", user: "USER.md" };
+const filenames = { memory: "MEMORY.md", user: "USER.md" } as const;
 const targets = ["memory", "user"] as const;
 
 // Match MemoryStore's entry boundaries and Unicode code-point budget, not UTF-16 length.
@@ -30,14 +31,6 @@ export function MemoryEditor({ onSaved, onReset }: Props) {
   const [target, setTarget] = useState<MemoryTarget | null>(null);
   const [saved, setSaved] = useState(false);
 
-  if (target) {
-    return <DocumentForm target={target} onClose={(didSave) => {
-      setTarget(null);
-      setSaved(didSave);
-      if (didSave) onSaved();
-    }} />;
-  }
-
   return (
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
@@ -59,6 +52,13 @@ export function MemoryEditor({ onSaved, onReset }: Props) {
         </div>
       </div>
       {saved && <p role="status" className="text-xs text-muted-foreground">{copy.saved}</p>}
+      {target && (
+        <DocumentForm target={target} onClose={(didSave) => {
+          setTarget(null);
+          setSaved(didSave);
+          if (didSave) onSaved();
+        }} />
+      )}
     </div>
   );
 }
@@ -73,6 +73,7 @@ function DocumentForm({ target, onClose }: { target: MemoryTarget; onClose: (sav
   const [draft, setDraft] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const writing = useRef(false);
 
   useEffect(() => {
     let ignore = false;
@@ -87,9 +88,12 @@ function DocumentForm({ target, onClose }: { target: MemoryTarget; onClose: (sav
   const { chars, tokens } = measure(draft);
   const dirty = base !== null && draft !== base.content;
   const over = base !== null && chars > base.limit;
+  const moved = getManagementProfile() !== profile;
+  const canSave = !moved && dirty && !!base?.enabled && chars > 0 && !over && !latest;
 
   async function save() {
-    if (!base || busy || latest) return;
+    if (!base || !canSave || writing.current || getManagementProfile() !== profile) return;
+    writing.current = true;
     setBusy(true);
     setError("");
     try {
@@ -106,47 +110,52 @@ function DocumentForm({ target, onClose }: { target: MemoryTarget; onClose: (sav
         setError(e instanceof Error ? e.message : String(e));
       }
     } finally {
+      writing.current = false;
       setBusy(false);
     }
   }
 
+  function cancel() {
+    if (!writing.current && (!dirty || window.confirm(copy.discard))) onClose(false);
+  }
+
   return (
-    <div className="flex flex-col gap-2 text-sm">
-      <div className="flex flex-wrap items-center gap-2">
-        <strong className="font-mono">{filenames[target]}</strong>
-        <span className="text-xs text-muted-foreground">{profile}</span>
-        {base && <span className={`ml-auto text-xs ${over ? "text-destructive" : "text-muted-foreground"}`}>
+    <ProfileDocumentDialog
+      filename={filenames[target]}
+      profile={profile}
+      dirty={dirty}
+      canSave={canSave}
+      onClose={cancel}
+      onSave={() => void save()}
+      onChange={setDraft}
+      readOnly={moved || !base?.enabled}
+      saving={busy}
+      value={base ? draft : null}
+      beforeEditor={base ? (
+        <p className={`text-xs ${over ? "text-destructive" : "text-muted-foreground"}`}>
           {chars} / {base.limit} {copy.chars} · ≈ {tokens} tokens
-        </span>}
-      </div>
-      {base ? (
-        <>
-          <textarea aria-label={filenames[target]} value={draft} spellCheck={false}
-            readOnly={!base.enabled || busy} onChange={(e) => setDraft(e.target.value)}
-            className="min-h-48 w-full resize-y border border-border bg-background p-3 font-mono text-sm" />
-          <p className="text-xs text-muted-foreground">
-            {!base.enabled ? t.common.disabled : dirty && !chars ? copy.clear : copy.hint}
-          </p>
-        </>
+        </p>
       ) : !error && <p role="status">{t.common.loading}</p>}
-      {error && <p role="alert" className="text-destructive">{error}</p>}
-      {latest && (
-        <div className="flex flex-col items-start gap-2 border border-border p-3">
-          <p role="alert">{copy.conflict}</p>
-          <strong>{copy.latest}</strong>
-          <pre className="max-h-48 w-full overflow-auto whitespace-pre-wrap break-words">{latest.content}</pre>
-          <Button size="sm" ghost onClick={() => { setBase(latest); setLatest(null); }}>
-            {copy.reviewed}
-          </Button>
-        </div>
-      )}
-      <div className="flex justify-end gap-2">
-        <Button size="sm" ghost disabled={busy} onClick={() => {
-          if (!dirty || window.confirm(copy.discard)) onClose(false);
-        }}>{t.common.cancel}</Button>
-        <Button size="sm" disabled={!dirty || !base?.enabled || !chars || over || busy || !!latest}
-          onClick={() => void save()}>{busy ? t.common.saving : t.common.save}</Button>
-      </div>
-    </div>
+      afterEditor={
+        <>
+          {base && (
+            <p className="text-xs text-muted-foreground">
+              {!base.enabled ? t.common.disabled : dirty && !chars ? copy.clear : copy.hint}
+            </p>
+          )}
+          {error && <p role="alert" className="text-destructive">{error}</p>}
+          {latest && (
+            <div className="flex flex-col items-start gap-2 border border-border p-3">
+              <p role="alert">{copy.conflict}</p>
+              <strong>{copy.latest}</strong>
+              <pre className="max-h-48 w-full overflow-auto whitespace-pre-wrap break-words">{latest.content}</pre>
+              <Button size="sm" ghost onClick={() => { setBase(latest); setLatest(null); }}>
+                {copy.reviewed}
+              </Button>
+            </div>
+          )}
+        </>
+      }
+    />
   );
 }
