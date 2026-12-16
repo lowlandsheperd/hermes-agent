@@ -32,6 +32,8 @@ import type { ActionStatusResponse } from '@/types/hermes'
 import { useHostSupport } from '../hooks/use-host-support'
 import { MemoryLayersSummary } from '../settings/memory/memory-layers'
 
+import { MemoryDocumentEditor } from './memory-document-editor'
+
 const ACTION_POLL_MS = 1200
 const ACTION_POLL_LIMIT = 240 // ~5 minutes of polling before giving up.
 
@@ -86,6 +88,7 @@ export function MaintenancePanel() {
   const [curator, setCurator] = useState<CuratorStatusResponse | null>(null)
   const [curatorBusy, setCuratorBusy] = useState(false)
   const [memory, setMemory] = useState<MemoryStatusResponse | null>(null)
+  const [editing, setEditing] = useState<'memory' | 'user' | null>(null)
   const [memoryBusy, setMemoryBusy] = useState(false)
   const [share, setShare] = useState<DebugShareResponse | null>(null)
   const [sharing, setSharing] = useState(false)
@@ -356,22 +359,38 @@ export function MaintenancePanel() {
         ) : (
           <div>
             <MemoryLayersSummary status={memory} />
-            <MemoryFileRow
-              busy={memoryBusy}
-              label={mm.memoryFile}
-              onReset={() => void doResetMemory('memory', mm.memoryFile)}
-              resetLabel={mm.resetMemory}
-              size={memory.builtin_files.memory}
-              sizeLabel={memory.builtin_files.memory > 0 ? formatBytes(memory.builtin_files.memory) : mm.empty}
-            />
-            <MemoryFileRow
-              busy={memoryBusy}
-              label={mm.userFile}
-              onReset={() => void doResetMemory('user', mm.userFile)}
-              resetLabel={mm.resetUser}
-              size={memory.builtin_files.user}
-              sizeLabel={memory.builtin_files.user > 0 ? formatBytes(memory.builtin_files.user) : mm.empty}
-            />
+            {editing ? (
+              <MemoryDocumentEditor
+                onClose={saved => {
+                  setEditing(null)
+                  if (saved) {
+                    void getMemoryStatus().then(setMemory).catch(err => notifyError(err, mm.memoryData))
+                  }
+                }}
+                target={editing}
+              />
+            ) : (
+              <>
+                <MemoryFileRow
+                  busy={memoryBusy}
+                  label={mm.memoryFile}
+                  onEdit={() => setEditing('memory')}
+                  onReset={() => void doResetMemory('memory', mm.memoryFile)}
+                  resetLabel={mm.resetMemory}
+                  size={memory.builtin_files.memory}
+                  sizeLabel={memory.builtin_files.memory > 0 ? formatBytes(memory.builtin_files.memory) : mm.empty}
+                />
+                <MemoryFileRow
+                  busy={memoryBusy}
+                  label={mm.userFile}
+                  onEdit={() => setEditing('user')}
+                  onReset={() => void doResetMemory('user', mm.userFile)}
+                  resetLabel={mm.resetUser}
+                  size={memory.builtin_files.user}
+                  sizeLabel={memory.builtin_files.user > 0 ? formatBytes(memory.builtin_files.user) : mm.empty}
+                />
+              </>
+            )}
           </div>
         )}
       </section>
@@ -446,6 +465,7 @@ function CopyRow({
 function MemoryFileRow({
   busy,
   label,
+  onEdit,
   onReset,
   resetLabel,
   size,
@@ -453,11 +473,14 @@ function MemoryFileRow({
 }: {
   busy: boolean
   label: string
+  onEdit: () => void
   onReset: () => void
   resetLabel: string
   size: number
   sizeLabel: string
 }) {
+  const { t } = useI18n()
+
   return (
     <div className="flex items-center justify-between gap-3 py-2">
       <div className="min-w-0">
@@ -466,6 +489,9 @@ function MemoryFileRow({
           {sizeLabel}
         </span>
       </div>
+      <Button aria-label={`${t.preview.edit} ${label}`} className="ml-auto" disabled={busy} onClick={onEdit} size="xs" variant="textStrong">
+        {t.preview.edit}
+      </Button>
       <Button
         className="text-destructive hover:text-destructive"
         disabled={busy || size <= 0}

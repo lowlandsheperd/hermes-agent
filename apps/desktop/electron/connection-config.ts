@@ -766,6 +766,10 @@ const LOCAL_PRIMARY_SCOPED_ROUTES = new Set([
   // import) REFUSE an unnamed profile while several are served, so the query is
   // not optional here.
   'GET /api/memory',
+  'GET /api/memory/files/memory',
+  'GET /api/memory/files/user',
+  'PUT /api/memory/files/memory',
+  'PUT /api/memory/files/user',
   'PUT /api/memory/provider',
   'POST /api/memory/reset',
   'GET /api/curator',

@@ -1,6 +1,11 @@
 import type { MemoryLayersTranslations } from './types_memory_layers'
 
 export const arMemoryLayers: MemoryLayersTranslations = {
+  editorHint: 'افصل الإدخالات بسطر لا يحتوي إلا على §. تسري التغييرات في الجلسات الجديدة فقط.',
+  editorChars: 'حرفًا',
+  editorConflict: 'راجع أحدث نص أدناه وادمجه. تم الاحتفاظ بمسودتك.',
+  editorReviewed: 'راجعت أحدث إصدار',
+  editorDiscard: 'تجاهل التغييرات؟',
   activeProvider: 'مزوّد الذاكرة النشط',
   selectedProvider: 'مزوّد الذاكرة المحدد',
   selectedDesc: current => `غير نشط بعد: تواصل الجلسات استخدام ${current} حتى يُحفظ هذا الاختيار.`,

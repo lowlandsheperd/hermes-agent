@@ -984,6 +984,10 @@ test('resolveProfileApiRequest scopes destructive profile-owned routes to the sh
   // query param is what reaches the right home.
   for (const [method, path] of [
     ['POST', '/api/memory/reset'],
+    ['GET', '/api/memory/files/memory'],
+    ['GET', '/api/memory/files/user'],
+    ['PUT', '/api/memory/files/memory'],
+    ['PUT', '/api/memory/files/user'],
     ['POST', '/api/curator/run'],
     ['PUT', '/api/curator/paused'],
     ['POST', '/api/webhooks'],
