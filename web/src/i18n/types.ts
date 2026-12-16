@@ -163,6 +163,19 @@ export interface Translations {
     noProvider: string;
     builtinLayer: string;
     builtinNote: string;
+    editor?: {
+      edit: string;
+      hint: string;
+      chars: string;
+      clear: string;
+      discard: string;
+      conflict: string;
+      latest: string;
+      reviewed: string;
+      saved: string;
+      reset: string;
+      resetAll: string;
+    };
   };
 
   // ── Status page ──

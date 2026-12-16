@@ -389,6 +389,15 @@ function profileQuery(profile?: string): string {
   return profile ? `?profile=${encodeURIComponent(profile)}` : "";
 }
 
+export type MemoryTarget = "memory" | "user";
+
+export interface MemoryDocument {
+  content: string;
+  revision: string;
+  limit: number;
+  enabled: boolean;
+}
+
 export const api = {
   buildWsUrl,
   getStatus: () => fetchJSON<StatusResponse>("/api/status"),
@@ -1289,6 +1298,14 @@ export const api = {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ provider }),
+    }),
+  getMemoryDocument: (target: MemoryTarget, profile: string) =>
+    fetchJSON<MemoryDocument>(`/api/memory/files/${target}${profileQuery(profile)}`, { cache: "no-store" }),
+  saveMemoryDocument: (target: MemoryTarget, profile: string, revision: string, content: string) =>
+    fetchJSON<{ ok: boolean }>(`/api/memory/files/${target}${profileQuery(profile)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ revision, content }),
     }),
   resetMemory: (target: "all" | "memory" | "user") =>
     fetchJSON<{ ok: boolean; deleted: string[] }>("/api/memory/reset", {

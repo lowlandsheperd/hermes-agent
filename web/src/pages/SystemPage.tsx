@@ -43,6 +43,7 @@ import { ConfirmDialog } from "@nous-research/ui/ui/components/confirm-dialog";
 import { useModalBehavior } from "@/hooks/useModalBehavior";
 import { DeleteConfirmDialog } from "@/components/DeleteConfirmDialog";
 import { HermesConsoleModal } from "@/components/HermesConsoleModal";
+import { MemoryEditor } from "@/components/MemoryEditor";
 import { BackendMigrationCard } from "@/components/BackendMigrationCard";
 import { MultiplexMigrateOffer } from "@/components/MultiplexMigrateOffer";
 import { cn, themedBody } from "@/lib/utils";
@@ -1216,7 +1217,7 @@ export default function SystemPage() {
       </section>
 
       {/* ── Memory ────────────────────────────────────────────────── */}
-      <MemorySection memory={memory} onReset={memoryReset.requestDelete} />
+      <MemorySection memory={memory} onReset={memoryReset.requestDelete} onSaved={loadAll} />
 
       {/* ── Credential pool ───────────────────────────────────────── */}
       <section className="flex flex-col gap-3">
@@ -1560,9 +1561,11 @@ export default function SystemPage() {
 /** Memory card: which provider is active and the always-on built-in layer (#145175). */
 function MemorySection({
   memory,
+  onSaved,
   onReset,
 }: {
   memory: MemoryStatus | null;
+  onSaved: () => void;
   onReset: (target: "all" | "memory" | "user") => void;
 }) {
   const { t } = useI18n();
@@ -1615,18 +1618,8 @@ function MemorySection({
                 </span>
                 <span>{t.systemMemory.builtinNote}</span>
               </div>
-              <div className="flex items-center gap-2 ml-auto">
-                <Button size="sm" ghost className="text-destructive" onClick={() => onReset("memory")}>
-                  Reset MEMORY.md
-                </Button>
-                <Button size="sm" ghost className="text-destructive" onClick={() => onReset("user")}>
-                  Reset USER.md
-                </Button>
-                <Button size="sm" ghost className="text-destructive" onClick={() => onReset("all")}>
-                  Reset all
-                </Button>
-              </div>
             </div>
+            <MemoryEditor onSaved={onSaved} onReset={onReset} />
           </CardContent>
         </Card>
       </section>

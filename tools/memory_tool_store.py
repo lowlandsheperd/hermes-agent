@@ -3,6 +3,7 @@ Entries are joined by ``ENTRY_DELIMITER``; budgets are in chars (model-independe
 Module state that tests monkeypatch (``get_memory_dir``, ``fcntl``/``msvcrt``) stays
 in ``tools.memory_tool`` and is read lazily."""
 
+import hashlib
 import logging
 import os
 import re
@@ -352,7 +353,47 @@ class MemoryStore:
                    usage=self._usage(target),
                    **({"closest_entries": closest_entries} if closest_entries else {})))
 
-    def _mutate(self, target: str, mutate, *, skip_drift: bool = False) -> dict[str, Any]:
+    @staticmethod
+    def _revision(path: Path, raw: str) -> str:
+        # Bind the revision to the profile and target, even for two empty files.
+        return hashlib.sha256(os.fsencode(path) + b"\0" + raw.encode("utf-8")).hexdigest()
+
+    def read_document(self, target: str) -> dict[str, Any]:
+        """An operator's editable view, not the sanitized, frozen prompt snapshot."""
+        from tools.context import host_feature_enabled
+
+        if not host_feature_enabled("builtin_memory"):
+            return _error("Built-in memory unavailable.", "other")
+        path = self._path_for(target)
+        raw, ok = self._read_raw_checked(path)
+        if not ok:
+            return _read_failed_error(path)
+        return {"success": True, "content": raw, "revision": self._revision(path, raw),
+                "limit": self._char_limit(target), "enabled": self.target_enabled(target)}
+
+    def save_document(self, target: str, content: str, revision: str) -> dict[str, Any]:
+        """Replace a reviewed document. An empty document requires the separate Reset action."""
+        if not self.target_enabled(target):
+            return _error("This memory target is disabled.", "other")
+        content = content.replace("\r\n", "\n").replace("\r", "\n")
+        entries = self._parse_entries(content)
+        if not entries:
+            return _error("Use Reset to clear memory.", "missing_content")
+        if len(entries) != len(set(entries)):
+            return _error("Remove duplicate memory entries before saving.", "other")
+        if any(_scan_memory_content(entry) for entry in entries):
+            return _error("The memory safety check blocked this change.", "scan_blocked")
+
+        def _save(_before, limit):
+            normalized = ENTRY_DELIMITER.join(entries)
+            if len(normalized) > limit:
+                return _error(f"Memory exceeds the {limit} character limit.", "over_budget")
+            return entries, "Document saved."
+
+        return self._mutate(target, _save, expected_revision=revision)
+
+    def _mutate(self, target: str, mutate, *, skip_drift: bool = False,
+                expected_revision: Optional[str] = None) -> dict[str, Any]:
         """Lock, re-read from disk, run ``mutate(entries, limit)`` -> ``(new_entries, message)``
         or an error dict, then persist and return the success response. The reload aborts
         on an existing-but-unreadable file (even append-only ``add`` rewrites the whole
@@ -371,6 +412,9 @@ class MemoryStore:
             raw, read_ok = self._read_raw_checked(path)
             if not read_ok:
                 return _read_failed_error(path)
+            # Check the same snapshot that will be modified, inside the agent's lock.
+            if expected_revision is not None and expected_revision != self._revision(path, raw):
+                return _error("Memory changed on disk. Review the latest version.", "stale_document")
             oversized = not skip_drift and self._has_oversized_entry(target, raw)
             before = list(dict.fromkeys(self._parse_entries(raw)))
             self._set_entries(target, before)
